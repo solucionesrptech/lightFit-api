@@ -1,0 +1,398 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────
+
+enum Sex {
+  FEMALE
+  MALE
+  OTHER
+  UNSPECIFIED
+}
+
+enum MeasurementSource {
+  MANUAL
+  XIAOMI_S400
+  ZEPP_LIFE
+}
+
+enum StorageProviderKind {
+  LOCAL
+  R2
+}
+
+enum ImportJobStatus {
+  UPLOADED
+  PROCESSING
+  PARSED
+  NEEDS_REVIEW
+  CONFIRMED
+  REJECTED
+  FAILED
+}
+
+enum PrimaryGoal {
+  LOSE_WEIGHT
+  MAINTAIN_WEIGHT
+  GAIN_MUSCLE
+  IMPROVE_HEALTH
+}
+
+enum ActivityLevel {
+  SEDENTARY
+  LIGHT
+  MODERATE
+  ACTIVE
+  VERY_ACTIVE
+}
+
+enum UnitSystem {
+  METRIC
+  IMPERIAL
+}
+
+enum BmrSource {
+  SCALE
+  MIFFLIN_ST_JEOR
+}
+
+enum WorkoutKind {
+  GUIDED_ROUTINE
+  WALK
+}
+
+enum WorkoutSessionStatus {
+  COMPLETED
+  ABANDONED
+}
+
+enum WorkoutEffort {
+  EASY
+  OK
+  HARD
+}
+
+enum MealSlot {
+  BREAKFAST
+  LUNCH
+  DINNER
+  SNACK
+}
+
+enum MealLogSource {
+  TEMPLATE
+  BARCODE
+  MANUAL
+}
+
+// ─── Auth / usuario ───────────────────────────────────
+
+model User {
+  id                    String         @id @default(cuid())
+  email                 String         @unique
+  displayName           String
+  passwordHash          String
+  heightCm              Decimal?       @db.Decimal(5, 2)
+  sex                   Sex            @default(UNSPECIFIED)
+  birthDate             DateTime?      @db.Date
+  timezone              String         @default("America/Santiago")
+  primaryGoal           PrimaryGoal?
+  activityLevel         ActivityLevel?
+  unitSystem            UnitSystem     @default(METRIC)
+  onboardingCompletedAt DateTime?
+  /** Clave en StorageProvider (no URL absoluta ni binario). */
+  avatarStorageKey      String?
+  isActive              Boolean        @default(true)
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  refreshTokens    RefreshToken[]
+  goals            UserGoal[]
+  uploadedImages   UploadedImage[]
+  importJobs       MeasurementImportJob[]
+  bodyMeasurements BodyMeasurement[]
+  waterIntakeEstimate UserWaterIntakeEstimate?
+  energyTarget        UserEnergyTarget?
+  workoutSessions     WorkoutSession[]
+  mealWeekPlans       MealWeekPlan[]
+  mealLogs            MealLog[]
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  userAgent String?
+  ipAddress String?
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model UserGoal {
+  id                   String    @id @default(cuid())
+  userId               String
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  targetWeightKg       Decimal?  @db.Decimal(8, 3)
+  targetBodyFatPercent Decimal?  @db.Decimal(6, 2)
+  targetDate           DateTime? @db.Date
+  isActive             Boolean   @default(true)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([userId, isActive])
+}
+
+model UserWaterIntakeEstimate {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  weightKg        Decimal  @db.Decimal(8, 3)
+  activityMinutes Int
+  hotWeather      Boolean
+  totalMl         Int
+  formulaVersion  Int      @default(1)
+  calculatedAt    DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+/// Meta calórica diaria derivada (no es una medición). Snapshot + fórmula versionada.
+model UserEnergyTarget {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  weightKg      Decimal        @db.Decimal(8, 3)
+  heightCm      Decimal        @db.Decimal(5, 2)
+  ageYears      Int
+  sex           Sex
+  activityLevel ActivityLevel
+  primaryGoal   PrimaryGoal
+
+  bmrKcal              Decimal   @db.Decimal(8, 2)
+  bmrSource            BmrSource
+  activityMultiplier   Decimal   @db.Decimal(4, 3)
+  tdeeKcal             Decimal   @db.Decimal(8, 2)
+  targetKcal           Int
+  proteinG             Int
+  /// Ajuste por objetivo + recalibración, antes del suelo de seguridad.
+  deltaKcal            Int
+  weightTrendKgPerWeek Decimal?  @db.Decimal(6, 3)
+  recalibrationApplied Boolean   @default(false)
+  formulaVersion       Int       @default(1)
+  sourceMeasurementId  String?
+  calculatedAt         DateTime
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+/// Sesión de rutina guiada o caminata. Hechos en UTC; racha en timezone del usuario.
+model WorkoutSession {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  kind   WorkoutKind
+  status WorkoutSessionStatus
+  /// beginner-legs | core-inicial | walk
+  routineId     String
+  routineSlug   String
+  titleSnapshot String
+
+  startedAt DateTime
+  endedAt   DateTime
+
+  plannedRoundCount        Int?
+  completedRoundCount      Int?
+  plannedDurationSeconds   Int?
+  durationSeconds          Int
+  effort                   WorkoutEffort?
+  usedLowImpact            Boolean        @default(false)
+  /// Dolor o molestia reportada; impide progresión de volumen/variante.
+  feltPain                 Boolean        @default(false)
+  progressionApplied       String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, endedAt])
+  @@index([userId, routineId, endedAt])
+}
+
+/// Menú congelado lunes–domingo. No es un log: las pesadas de mar–dom no lo mueven.
+model MealWeekPlan {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  weekStartDate DateTime @db.Date
+  weeklyWeightKg Decimal @db.Decimal(8, 3)
+  targetKcal     Int
+  proteinG       Int
+  rotationOffset Int     @default(0)
+  /// 7 días × 4 slots (templateId, name, kcal, proteinG).
+  days Json
+  sourceEnergyCalculatedAt DateTime
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, weekStartDate])
+}
+
+/// Plato confirmado por la persona. Soft delete para deshacer.
+model MealLog {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  eatenOn   DateTime      @db.Date
+  slot      MealSlot
+  name      String
+  kcal      Int
+  proteinG  Int
+  source    MealLogSource
+  templateId String?
+  barcode    String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([userId, eatenOn])
+}
+
+// ─── Almacenamiento ───────────────────────────────────
+
+model UploadedImage {
+  id                String              @id @default(cuid())
+  userId            String
+  user              User                @relation(fields: [userId], references: [id], onDelete: Restrict)
+  storageProvider   StorageProviderKind
+  storageKey        String
+  originalFileName  String?
+  mimeType          String
+  byteSize          Int
+  widthPx           Int?
+  heightPx          Int?
+  contentHashSha256 String
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+  deletedAt         DateTime?
+
+  importJobs MeasurementImportJob[]
+
+  @@unique([userId, contentHashSha256])
+  @@index([userId, createdAt])
+}
+
+// ─── Importación OCR (borrador) ───────────────────────
+
+model MeasurementImportJob {
+  id              String        @id @default(cuid())
+  userId          String
+  user            User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  uploadedImageId String
+  uploadedImage   UploadedImage @relation(fields: [uploadedImageId], references: [id], onDelete: Restrict)
+
+  status             ImportJobStatus    @default(UPLOADED)
+  detectedSource     MeasurementSource?
+  /// Proveedor OCR utilizado (p.ej. gemini | tesseract). Preparado para auditoría/privacidad.
+  ocrProvider        String?
+  ocrRawText         String?            @db.Text
+  ocrConfidence      Decimal?           @db.Decimal(5, 4)
+  ocrProviderPayload Json?
+
+  parsedPayload       Json?
+  editedPayload       Json?
+  fieldsNeedingReview String[] @default([])
+  warnings            String[] @default([])
+
+  possibleDuplicateMeasurementId String?
+  possibleDuplicate              BodyMeasurement? @relation("ImportDuplicateHint", fields: [possibleDuplicateMeasurementId], references: [id], onDelete: SetNull)
+  duplicateSignals               Json?
+  forceConfirmedDuplicate        Boolean          @default(false)
+  forceConfirmedAt               DateTime?
+
+  failureCode    String?
+  failureMessage String?
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  processedAt DateTime?
+  confirmedAt DateTime?
+  deletedAt   DateTime?
+
+  /// Relación inversa 1:1 — la FK vive en BodyMeasurement.importJobId
+  confirmedMeasurement BodyMeasurement?
+
+  @@index([userId, status, createdAt])
+  @@index([uploadedImageId])
+}
+
+// ─── Medición definitiva ──────────────────────────────
+
+model BodyMeasurement {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  measuredAt DateTime
+  source     MeasurementSource @default(MANUAL)
+
+  /// Origen OCR/manual import. Una sola relación 1:1 con MeasurementImportJob.
+  importJobId String?               @unique
+  importJob   MeasurementImportJob? @relation(fields: [importJobId], references: [id], onDelete: SetNull)
+
+  weightKg               Decimal  @db.Decimal(8, 3)
+  bodyScore              Decimal? @db.Decimal(6, 2)
+  bmi                    Decimal? @db.Decimal(6, 2)
+  bodyFatPercent         Decimal? @db.Decimal(6, 2)
+  fatMassKg              Decimal? @db.Decimal(8, 3)
+  muscleMassKg           Decimal? @db.Decimal(8, 3)
+  musclePercent          Decimal? @db.Decimal(6, 2)
+  bodyWaterPercent       Decimal? @db.Decimal(6, 2)
+  bodyWaterMassKg        Decimal? @db.Decimal(8, 3)
+  proteinPercent         Decimal? @db.Decimal(6, 2)
+  proteinMassKg          Decimal? @db.Decimal(8, 3)
+  boneMassKg             Decimal? @db.Decimal(8, 3)
+  boneMineralPercent     Decimal? @db.Decimal(6, 2)
+  fatFreeMassKg          Decimal? @db.Decimal(8, 3)
+  subcutaneousFatPercent Decimal? @db.Decimal(6, 2)
+  visceralFatLevel       Decimal? @db.Decimal(6, 2)
+  basalMetabolismKcal    Decimal? @db.Decimal(8, 2)
+  waistHipRatioEstimated Decimal? @db.Decimal(6, 3)
+  bodyAgeYears           Int?
+  heartRateBpm           Int?
+  bodyType               String?
+  standardWeightKg       Decimal? @db.Decimal(8, 3)
+  weightControlKg        Decimal? @db.Decimal(8, 3)
+  fatControlKg           Decimal? @db.Decimal(8, 3)
+  /// Texto normalizado (p.ej. keep_it_up); Xiaomi puede mostrar frases.
+  muscleControl          String?
+
+  /// Mapa metricKey → { labelRaw, labelEs, level, origin }
+  metricRanges Json?
+
+  notes     String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  importJobsAsDuplicateHint MeasurementImportJob[] @relation("ImportDuplicateHint")
+
+  @@index([userId, measuredAt])
+  @@index([userId, source, measuredAt])
+}
